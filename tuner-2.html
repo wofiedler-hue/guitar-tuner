@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wolfram Fiedlers ACOUSTIX GUITAR Tuner</title>
+
+<style>
+body{
+    margin:0;
+    background:#111;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    height:100vh;
+    font-family:Arial, Helvetica, sans-serif;
+}
+
+.tuner{
+    width:520px;
+    height:290px;
+    background:#1a1a1a;
+    border-radius:14px;
+    box-shadow: inset 0 0 25px #000, 0 10px 30px rgba(0,0,0,0.8);
+    padding:15px;
+    color:white;
+}
+
+.display{
+    background:#0b0b0b;
+    border-radius:10px;
+    height:100%;
+    padding:18px 22px;
+    box-sizing:border-box;
+    display:flex;
+    flex-direction:column;
+    justify-content:space-between;
+    position:relative;
+    overflow:hidden;
+}
+
+.display::before{
+    content:"";
+    position:absolute;
+    inset:0;
+    background:radial-gradient(circle at 50% 40%, rgba(45,166,255,0.15), transparent 60%);
+    opacity:0;
+    pointer-events:none;
+}
+
+.display.active::before{
+    opacity:0.2;
+    animation:backlightPulse 3s ease-in-out infinite;
+}
+
+@keyframes backlightPulse{
+    0%,100%{opacity:0.15;}
+    50%{opacity:0.25;}
+}
+
+.top{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+}
+
+.hz{
+    font-size:18px;
+}
+
+button{
+    padding:6px 14px;
+    background:#444;
+    border:none;
+    color:white;
+    border-radius:6px;
+    cursor:pointer;
+}
+
+button.active{
+    background:#2da6ff;
+}
+
+/* Branding Gravur */
+.branding{
+    text-align:center;
+    line-height:1.2;
+    user-select:none;
+}
+
+.branding .line1{
+    font-size:15px;
+    letter-spacing:2px;
+    color:#555;
+    text-shadow:1px 1px 1px #000, -1px -1px 1px #2a2a2a;
+}
+
+.branding .line2{
+    font-size:17px;
+    letter-spacing:3px;
+    margin-top:2px;
+    color:#666;
+    text-shadow:1px 1px 1px #000, -1px -1px 1px #2a2a2a;
+}
+
+/* LED Skala */
+.led-scale{
+    display:flex;
+    justify-content:center;
+    align-items:flex-end;
+    gap:4px;
+    height:80px;
+}
+
+.led{
+    width:8px;
+    height:30px;
+    background:#222;
+    border-radius:2px;
+    transition:0.08s;
+}
+
+.led.blue.active{ background:#2da6ff; box-shadow:0 0 6px rgba(45,166,255,0.7); }
+.led.red.active{ background:#ff4040; box-shadow:0 0 6px rgba(255,64,64,0.7); }
+.led.center.active{ background:white; box-shadow:0 0 6px rgba(255,255,255,0.6); }
+.led.center.tuned{ background:#00cc66 !important; box-shadow:0 0 8px rgba(0,204,102,0.9); }
+
+.note{
+    font-size:48px;
+    font-weight:bold;
+    text-align:center;
+    color:#ffffff;
+    text-shadow:0 0 8px rgba(255,255,255,0.35);
+}
+
+.detune{
+    text-align:center;
+    font-size:14px;
+    letter-spacing:2px;
+}
+
+.strings{
+    display:flex;
+    justify-content:center;
+    gap:10px;
+}
+
+.string{
+    padding:4px 8px;
+    background:#222;
+    border-radius:4px;
+    font-size:14px;
+    opacity:0.5;
+}
+
+.string.active{
+    background:#2da6ff;
+    opacity:1;
+}
+</style>
+</head>
+<body>
+
+<div class="tuner">
+<div class="display" id="display">
+
+<div class="top">
+    <div class="hz"><span id="freq">--</span> Hz</div>
+    <button id="powerBtn">ON</button>
+</div>
+
+<div class="branding">
+    <div class="line1">Wolfram Fiedlers</div>
+    <div class="line2">ACOUSTIX GUITAR Tuner</div>
+</div>
+
+<div class="led-scale" id="ledScale"></div>
+
+<div class="note" id="note">--</div>
+<div class="detune" id="detune">OFF</div>
+
+<div class="strings" id="strings"></div>
+
+</div>
+</div>
+
+<script>
+const guitarStrings=[
+    {note:"E2",freq:82.41},
+    {note:"A2",freq:110.00},
+    {note:"D3",freq:146.83},
+    {note:"G3",freq:196.00},
+    {note:"B3",freq:246.94},
+    {note:"E4",freq:329.63}
+];
+
+const NOISE_THRESHOLD=0.02;
+const SMOOTHING=0.85;
+const MAX_DEVIATION=50;
+
+const ledScale=document.getElementById("ledScale");
+for(let i=0;i<31;i++){
+    const led=document.createElement("div");
+    led.classList.add("led");
+    if(i<15) led.classList.add("blue");
+    else if(i===15) led.classList.add("center");
+    else led.classList.add("red");
+    ledScale.appendChild(led);
+}
+
+const stringsDiv=document.getElementById("strings");
+guitarStrings.forEach(s=>{
+    const el=document.createElement("div");
+    el.className="string";
+    el.textContent=s.note;
+    stringsDiv.appendChild(el);
+});
+
+let audioContext,analyser,buffer,stream;
+let running=false;
+let smoothedPitch=null;
+
+async function start(){
+    audioContext=new (window.AudioContext||window.webkitAudioContext)();
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const source=audioContext.createMediaStreamSource(stream);
+    analyser=audioContext.createAnalyser();
+    analyser.fftSize=2048;
+    buffer=new Float32Array(analyser.fftSize);
+    source.connect(analyser);
+    running=true;
+    document.getElementById("display").classList.add("active");
+    update();
+}
+
+function stop(){
+    running=false;
+    if(stream) stream.getTracks().forEach(t=>t.stop());
+    document.getElementById("display").classList.remove("active");
+    document.getElementById("note").textContent="--";
+    document.getElementById("freq").textContent="--";
+    document.getElementById("detune").textContent="OFF";
+    clearLEDs();
+}
+
+function autoCorrelate(buf,sampleRate){
+    let SIZE=buf.length;
+    let rms=0;
+    for(let i=0;i<SIZE;i++) rms+=buf[i]*buf[i];
+    rms=Math.sqrt(rms/SIZE);
+    if(rms<NOISE_THRESHOLD) return -1;
+
+    let c=new Array(SIZE).fill(0);
+    for(let i=0;i<SIZE;i++)
+        for(let j=0;j<SIZE-i;j++)
+            c[i]+=buf[j]*buf[j+i];
+
+    let d=0;
+    while(c[d]>c[d+1]) d++;
+    let max=-1,pos=-1;
+    for(let i=d;i<SIZE;i++)
+        if(c[i]>max){max=c[i];pos=i;}
+    return sampleRate/pos;
+}
+
+function clearLEDs(){
+    document.querySelectorAll(".led").forEach(l=>l.classList.remove("active","tuned"));
+}
+
+function updateLEDs(detune){
+    clearLEDs();
+    const leds=document.querySelectorAll(".led");
+    let center=15;
+
+    if(Math.abs(detune)<3){
+        leds[center].classList.add("active","tuned");
+        document.getElementById("detune").textContent="IN TUNE";
+        return;
+    }
+
+    document.getElementById("detune").textContent=detune<0?"FLAT":"SHARP";
+    let offset=Math.round((detune/MAX_DEVIATION)*15);
+    offset=Math.max(-15,Math.min(15,offset));
+    leds[center+offset]?.classList.add("active");
+}
+
+function update(){
+    if(!running) return;
+    analyser.getFloatTimeDomainData(buffer);
+    let pitch=autoCorrelate(buffer,audioContext.sampleRate);
+    if(pitch!==-1){
+        if(smoothedPitch===null) smoothedPitch=pitch;
+        smoothedPitch=SMOOTHING*smoothedPitch+(1-SMOOTHING)*pitch;
+        pitch=smoothedPitch;
+
+        document.getElementById("freq").textContent=pitch.toFixed(1);
+
+        let closest=guitarStrings.reduce((p,c)=>
+            Math.abs(c.freq-pitch)<Math.abs(p.freq-pitch)?c:p
+        );
+
+        let detune=1200*Math.log(pitch/closest.freq)/Math.log(2);
+
+        let base=closest.note.slice(0,-1);
+        let octave=closest.note.slice(-1);
+        let accidental="";
+
+        if(Math.abs(detune)>=3){
+            accidental=detune>0?"#":"b";
+        }
+
+        document.getElementById("note").textContent=base+accidental+octave;
+
+        document.querySelectorAll(".string").forEach((el,i)=>
+            el.classList.toggle("active",guitarStrings[i]===closest)
+        );
+
+        updateLEDs(detune);
+    }
+    requestAnimationFrame(update);
+}
+
+document.getElementById("powerBtn").addEventListener("click",async function(){
+    if(!running){
+        await start();
+        this.textContent="OFF";
+        this.classList.add("active");
+    }else{
+        stop();
+        this.textContent="ON";
+        this.classList.remove("active");
+    }
+});
+</script>
+
+</body>
+</html>
